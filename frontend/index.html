@@ -143,65 +143,47 @@
       </div>
     </section>
 
-    <!-- ==================== 2. VERSION DIFF ==================== -->
+    <!-- ==================== 2. VERSION COMPARE MATRIX ==================== -->
     <section id="view-diff" class="view">
-      <div class="diff-toolbar">
-        <select id="diff-track-select" class="bare-select" aria-label="赛道"></select>
-        <div class="diff-pickers">
-          <select id="diff-base-select" class="bare-select flex-1" aria-label="基准 A"></select>
-          <button class="icon-btn" id="btn-diff-swap" type="button" title="对调">⇄</button>
-          <select id="diff-cand-select" class="bare-select flex-1" aria-label="挑战 B"></select>
+      <div class="head-bar">
+        <div class="row-gap">
+          <select id="diff-track-select" class="bare-select" aria-label="赛道"></select>
+          <button class="btn-txt" id="btn-cmp-lineage-preset" type="button">演进序列</button>
+          <button class="btn-txt muted" id="btn-cmp-top3-preset" type="button">Top 3</button>
         </div>
-      </div>
-
-      <div class="diff-summary" id="diff-hero-row"></div>
-
-      <div class="diff-body">
-        <div class="radar-box" id="diff-radar-box"></div>
-        <div class="dim-list" id="diff-dims-list"></div>
-      </div>
-
-      <div class="tab-bar-line">
-        <div class="text-tabs" id="diff-bottom-tabs">
-          <button class="t-tab active" data-btab="lineage" type="button">演化路径</button>
-          <button class="t-tab" data-btab="regression" type="button">场景回归</button>
-          <button class="t-tab" data-btab="video" id="btn-diff-tab-video" type="button">实录对比</button>
-        </div>
-        <div class="row-gap hidden" id="diff-video-ctrl">
-          <button class="btn-txt" id="btn-sync-play" type="button">播放</button>
-          <button class="btn-txt muted" id="btn-sync-reset" type="button">归零</button>
-          <select id="sync-speed" class="bare-select" aria-label="倍速">
-            <option value="0.5">0.5×</option>
-            <option value="1" selected>1.0×</option>
-            <option value="1.5">1.5×</option>
-            <option value="2">2.0×</option>
+        <div class="row-gap">
+          <label class="chk-inline">
+            <input type="checkbox" id="cmp-only-diff" />
+            <span>仅看差异</span>
+          </label>
+          <select id="cmp-add-select" class="bare-select" aria-label="添加对比模型">
+            <option value="">+ 添加对比</option>
           </select>
-        </div>
-        <div class="text-tabs hidden" id="diff-reg-tabs">
-          <button class="t-tab active" data-reg="fixed" type="button">新修好 <span class="mono" id="cnt-fixed">0</span></button>
-          <button class="t-tab" data-reg="regressed" type="button">退化 <span class="mono" id="cnt-regressed">0</span></button>
-          <button class="t-tab" data-reg="still_fail" type="button">未过 <span class="mono" id="cnt-still">0</span></button>
+          <button class="btn-txt muted" id="btn-toggle-lineage" type="button">演化图</button>
+          <button class="btn-txt muted hidden" id="btn-toggle-cmp-video" type="button">实录</button>
         </div>
       </div>
 
-      <div id="lineage-canvas" class="lineage-scroll"></div>
-
-      <div id="diff-reg-wrap" class="table-wrap hidden">
-        <table class="flat-table">
-          <thead>
-            <tr>
-              <th>场景</th>
-              <th>套件</th>
-              <th>基准</th>
-              <th>挑战</th>
-              <th class="num">指标</th>
-            </tr>
-          </thead>
-          <tbody id="diff-reg-tbody"></tbody>
-        </table>
+      <!-- Optional collapsible Lineage DAG -->
+      <div id="lineage-panel" class="cmp-drawer-panel hidden">
+        <div id="lineage-canvas" class="lineage-scroll"></div>
       </div>
 
-      <div id="diff-video-panel" class="hidden">
+      <!-- Optional collapsible Synced Video (Base vs Best/Last) -->
+      <div id="diff-video-panel" class="cmp-drawer-panel hidden">
+        <div class="sub-bar" style="margin-bottom:10px">
+          <span class="muted-xs" id="diff-vid-pair-label">基准 vs 对比</span>
+          <div class="row-gap">
+            <button class="btn-txt" id="btn-sync-play" type="button">播放</button>
+            <button class="btn-txt muted" id="btn-sync-reset" type="button">归零</button>
+            <select id="sync-speed" class="bare-select" aria-label="倍速">
+              <option value="0.5">0.5×</option>
+              <option value="1" selected>1.0×</option>
+              <option value="1.5">1.5×</option>
+              <option value="2">2.0×</option>
+            </select>
+          </div>
+        </div>
         <div class="dual-vids">
           <div class="vid-box">
             <span class="vid-lbl" id="diff-vid-a-title">A</span>
@@ -216,6 +198,36 @@
           <span class="mono-xs muted" id="sync-time-cur">00:00</span>
           <input type="range" id="sync-scrubber" min="0" max="1000" value="0" aria-label="进度" />
           <span class="mono-xs muted" id="sync-time-dur">00:00</span>
+        </div>
+      </div>
+
+      <!-- Unified Multi-Column Comparison Matrix Table -->
+      <div class="table-wrap cmp-wrap">
+        <table class="flat-table cmp-table" id="cmp-matrix-table">
+          <thead id="cmp-thead"></thead>
+          <tbody id="cmp-tbody"></tbody>
+        </table>
+      </div>
+
+      <!-- Aligned Multi-Model Scenario Matrix -->
+      <div class="cmp-scen-block">
+        <div class="tab-bar-line">
+          <div class="row-gap">
+            <button class="btn-txt" id="btn-toggle-scen-sec" type="button">▾ 逐场景对比 <span class="mono-xs muted" id="cmp-scen-count">0</span></button>
+            <div class="text-tabs" id="cmp-scen-tabs">
+              <button class="t-tab active" data-sf="diff" type="button">有差异 <span class="mono" id="cnt-sdiff">0</span></button>
+              <button class="t-tab" data-sf="improved" type="button">改善 <span class="mono" id="cnt-simproved">0</span></button>
+              <button class="t-tab" data-sf="regressed" type="button">退化 <span class="mono" id="cnt-sregressed">0</span></button>
+              <button class="t-tab" data-sf="all" type="button">全部 <span class="mono" id="cnt-sall">0</span></button>
+            </div>
+          </div>
+          <input type="search" id="cmp-scen-search" class="bare-input" placeholder="筛选场景" style="width:160px" />
+        </div>
+        <div id="cmp-scen-wrap" class="table-wrap cmp-wrap">
+          <table class="flat-table cmp-table">
+            <thead id="cmp-scen-thead"></thead>
+            <tbody id="cmp-scen-tbody"></tbody>
+          </table>
         </div>
       </div>
     </section>

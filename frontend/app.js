@@ -15,10 +15,19 @@
     expandedModels: new Set(),
     selectedCompare: [],
     diffTrack: "locomotion",
-    diffData: null,
     diffLineage: null,
-    diffBottomTab: "lineage",
-    diffRegTab: "fixed",
+    cmpIds: [],
+    cmpNodes: [],
+    cmpDetails: {},
+    cmpScenarios: {},
+    cmpCollapsedSecs: new Set(),
+    cmpOnlyDiff: false,
+    cmpScenOpen: true,
+    cmpScenFilter: "diff",
+    cmpScenSearch: "",
+    cmpScenLimit: 40,
+    cmpShowLineage: false,
+    cmpShowVideo: false,
     arenaPair: null,
     arenaVoted: false,
     suitesTrack: "gaotai",
@@ -91,8 +100,9 @@
     if (!Number.isFinite(n) || Math.abs(n) < 0.05) return "";
     const good = invert ? n < 0 : n > 0;
     const sign = n > 0 ? "+" : "";
-    const digits = Math.abs(n) >= 10 ? 1 : 1;
-    return `<span class="d-num ${good ? "up" : "down"}">${sign}${n.toFixed(digits)}${unit}</span>`;
+    const isInt = Math.abs(n - Math.round(n)) < 0.01;
+    const formatted = isInt ? String(Math.round(n)) : n.toFixed(1);
+    return `<span class="d-num ${good ? "up" : "down"}">${sign}${formatted}${unit}</span>`;
   }
 
   function tierColor(tier) {
@@ -595,7 +605,7 @@
   function toggleCompare(id, on) {
     if (on) {
       if (!state.selectedCompare.includes(id)) {
-        if (state.selectedCompare.length >= 2) state.selectedCompare.shift();
+        if (state.selectedCompare.length >= 4) state.selectedCompare.shift();
         state.selectedCompare.push(id);
       }
     } else {
@@ -607,7 +617,7 @@
     } else {
       dock.classList.remove("hidden");
       const names = state.selectedCompare.map((x) => state.leaderboard.find((m) => m.id === x)?.name || x);
-      $("#compare-dock-info").textContent = state.selectedCompare.length === 1 ? names[0] : `${names[0]}  /  ${names[1]}`;
+      $("#compare-dock-info").textContent = names.length <= 2 ? names.join(" / ") : `已选 ${names.length} 个模型`;
       $("#btn-dock-go").disabled = state.selectedCompare.length < 2;
     }
     renderTable(state.leaderboard);
@@ -903,129 +913,410 @@
     $("#model-drawer").classList.add("hidden");
   }
 
-  /* ================= DIFF & LINEAGE ================= */
-  function jumpToDiff(trackId, baseId, candId) {
+  /* ================= MULTI-MODEL COMPARISON MATRIX TABLE ================= */
+  function jumpToDiff(trackId, baseId, candId, extraIds = []) {
     state.diffTrack = trackId;
     if ($("#diff-track-select").querySelector(`option[value="${CSS.escape(trackId)}"]`)) {
       $("#diff-track-select").value = trackId;
     }
+    const ids = [baseId, candId, ...extraIds].filter(Boolean);
     switchView("diff");
-    loadDiffView(baseId, candId);
+    loadDiffView(ids);
   }
 
-  function setDiffBottomTab(tab) {
-    state.diffBottomTab = tab;
-    $$("#diff-bottom-tabs .t-tab").forEach((b) => b.classList.toggle("active", b.dataset.btab === tab));
-    $("#lineage-canvas").classList.toggle("hidden", tab !== "lineage");
-    $("#diff-reg-wrap").classList.toggle("hidden", tab !== "regression");
-    $("#diff-reg-tabs").classList.toggle("hidden", tab !== "regression");
-    $("#diff-video-panel").classList.toggle("hidden", tab !== "video");
-    $("#diff-video-ctrl").classList.toggle("hidden", tab !== "video");
+  function pickLineagePreset(nodes) {
+    if (!nodes.length) return [];
+    const byId = Object.fromEntries(nodes.map((n) => [n.id, n]));
+    const champ = [...nodes].sort((a, b) => Number(b.total_score) - Number(a.total_score))[0];
+    const chain = [];
+    let cur = champ;
+    const seen = new Set();
+    while (cur && !seen.has(cur.id)) {
+      chain.unshift(cur.id);
+      seen.add(cur.id);
+      cur = cur.parent_id ? byId[cur.parent_id] : null;
+    }
+    if (chain.length >= 2) return chain.slice(-4);
+    const sorted = [...nodes].sort((a, b) => Number(a.total_score) - Number(b.total_score));
+    return sorted.slice(-Math.min(3, sorted.length)).map((n) => n.id);
   }
 
-  async function loadDiffView(prefBase = null, prefCand = null) {
+  function pickTop3Preset(nodes) {
+    return [...nodes]
+      .sort((a, b) => Number(b.total_score) - Number(a.total_score))
+      .slice(0, Math.min(3, nodes.length))
+      .map((n) => n.id);
+  }
+
+  async function loadDiffView(prefIds = null) {
     const tid = $("#diff-track-select").value || state.diffTrack;
     state.diffTrack = tid;
     const lin = await api(`/api/lineage?track_id=${encodeURIComponent(tid)}`);
     state.diffLineage = lin;
-    const nodes = lin.nodes || [];
-    const opts = nodes.map((n) => `<option value="${esc(n.id)}">${esc(n.name)} · ${Number(n.total_score).toFixed(2)}</option>`).join("");
-    $("#diff-base-select").innerHTML = opts;
-    $("#diff-cand-select").innerHTML = opts;
+    state.cmpNodes = lin.nodes || [];
+    state.cmpScenLimit = 40;
 
-    if (nodes.length >= 2) {
-      const b = prefBase && nodes.some((n) => n.id === prefBase) ? prefBase : nodes[nodes.length - 2].id;
-      const c = prefCand && nodes.some((n) => n.id === prefCand) ? prefCand : nodes[nodes.length - 1].id;
-      $("#diff-base-select").value = b;
-      $("#diff-cand-select").value = c;
-      await runDiff(b, c);
-    } else if (nodes.length === 1) {
-      await runDiff(nodes[0].id, nodes[0].id);
+    const validIds = new Set(state.cmpNodes.map((n) => n.id));
+    if (Array.isArray(prefIds) && prefIds.length) {
+      const kept = prefIds.filter((id) => validIds.has(id));
+      state.cmpIds = kept.length ? kept.slice(0, 5) : pickLineagePreset(state.cmpNodes);
+    } else if (!state.cmpIds.length || !state.cmpIds.every((id) => validIds.has(id))) {
+      state.cmpIds = pickLineagePreset(state.cmpNodes);
     }
+
+    await refreshCompareMatrix();
   }
 
-  async function runDiff(baseId, candId) {
-    if (!baseId || !candId) return;
-    if (state.diffLineage) renderLineage(state.diffLineage, baseId, candId);
-    const data = await api(`/api/diff?base_id=${encodeURIComponent(baseId)}&cand_id=${encodeURIComponent(candId)}`);
-    state.diffData = data;
-    const s = data.summary, reg = data.regression;
-    const sign = s.total_delta > 0 ? "+" : "";
+  async function ensureModelExtras(trackId, ids) {
+    const missingDetails = ids.filter((id) => !state.cmpDetails[id]);
+    const missingScens = ids.filter((id) => !state.cmpScenarios[id]);
 
-    $("#diff-hero-row").innerHTML = `
-      <div class="big-delta ${s.total_delta >= 0 ? "up" : "down"}">${sign}${Number(s.total_delta).toFixed(2)}</div>
-      <div class="diff-metrics">
-        <div class="dm"><span>隐藏</span><strong>${Number(data.cand.hidden_score).toFixed(2)}${deltaTxt(s.hidden_delta)}</strong></div>
-        <div class="dm"><span>安全</span><strong>${Number(data.cand.safety_score).toFixed(1)}${deltaTxt(s.safety_delta)}</strong></div>
-        <div class="dm"><span>Elo</span><strong>${Number(data.cand.elo_rating).toFixed(0)}${deltaTxt(s.elo_delta)}</strong></div>
-        <div class="dm"><span>回归</span><strong>+${reg.fixed_count} / -${reg.regressed_count}</strong></div>
-      </div>`;
-
-    $("#diff-radar-box").innerHTML = buildRadarSvg(data.track.dim_labels, [
-      { values: data.base.dims, color: "#71717a", fill: "rgba(113, 113, 122, 0.14)" },
-      { values: data.cand.dims, color: "var(--accent)", fill: "rgba(56, 189, 248, 0.2)" },
+    await Promise.all([
+      ...missingDetails.map(async (id) => {
+        try {
+          state.cmpDetails[id] = await api(`/api/submissions/${encodeURIComponent(id)}`);
+        } catch (_) {}
+      }),
+      ...missingScens.map(async (id) => {
+        try {
+          const p1 = await api(`/api/suites?track_id=${encodeURIComponent(trackId)}&model_id=${encodeURIComponent(id)}&page=1&page_size=200`);
+          let all = p1.items || [];
+          if (p1.total > all.length) {
+            const p2 = await api(`/api/suites?track_id=${encodeURIComponent(trackId)}&model_id=${encodeURIComponent(id)}&page=2&page_size=200`);
+            all = all.concat(p2.items || []);
+          }
+          state.cmpScenarios[id] = Object.fromEntries(all.map((it) => [it.scenario_id, it]));
+        } catch (_) {
+          state.cmpScenarios[id] = {};
+        }
+      }),
     ]);
-
-    $("#diff-dims-list").innerHTML = (data.dims || [])
-      .map((d) => {
-        const bp = Math.min(100, (d.base / d.max) * 100);
-        const cp = Math.min(100, (d.cand / d.max) * 100);
-        return `
-          <div>
-            <div class="dim-head">
-              <span>${esc(d.name)}</span>
-              <span class="mono-xs">${Number(d.base).toFixed(1)} → <b>${Number(d.cand).toFixed(1)}</b>${deltaTxt(d.delta)}</span>
-            </div>
-            <div class="dim-track">
-              <div class="dim-a" style="width:${bp.toFixed(1)}%"></div>
-              <div class="dim-b" style="width:${cp.toFixed(1)}%"></div>
-            </div>
-          </div>`;
-      })
-      .join("");
-
-    const va = $("#diff-vid-a"), vb = $("#diff-vid-b");
-    $("#diff-vid-a-title").textContent = data.base.name;
-    $("#diff-vid-b-title").textContent = data.cand.name;
-    const hasV = Boolean(data.base.video_url || data.cand.video_url);
-    $("#btn-diff-tab-video").classList.toggle("hidden", !hasV);
-    if (hasV) {
-      va.src = data.base.video_url || data.cand.video_url;
-      vb.src = data.cand.video_url || data.base.video_url;
-      $("#btn-sync-play").textContent = "播放";
-      $("#sync-scrubber").value = "0";
-      $("#sync-time-cur").textContent = "00:00";
-    } else if (state.diffBottomTab === "video") {
-      setDiffBottomTab("lineage");
-    }
-
-    $("#cnt-fixed").textContent = reg.fixed_count;
-    $("#cnt-regressed").textContent = reg.regressed_count;
-    $("#cnt-still").textContent = reg.still_fail_count;
-    renderDiffRegTable();
   }
 
-  function renderDiffRegTable() {
-    if (!state.diffData) return;
-    const list = state.diffData.regression[state.diffRegTab] || [];
-    const tb = $("#diff-reg-tbody");
-    if (!list.length) {
-      tb.innerHTML = `<tr><td colspan="5" class="empty-cell">无场景</td></tr>`;
+  async function refreshCompareMatrix() {
+    const byId = Object.fromEntries(state.cmpNodes.map((n) => [n.id, n]));
+    const cols = state.cmpIds.map((id) => byId[id]).filter(Boolean);
+    if (!cols.length) {
+      $("#cmp-thead").innerHTML = "";
+      $("#cmp-tbody").innerHTML = `<tr><td class="empty-cell">暂无可对比模型</td></tr>`;
       return;
     }
-    tb.innerHTML = list
-      .map((r) => {
-        const cm = Object.entries(r.cand_metrics || {}).slice(0, 2).map(([k, v]) => `${k}:${v}`).join(" · ");
-        return `
-          <tr>
-            <td><strong>${esc(r.title)}</strong> <span class="mono-xs muted">${esc(r.scenario_id)}</span></td>
-            <td class="muted-xs">${esc(r.suite_name)}</td>
-            <td>${statusTxt(r.base_status)}</td>
-            <td>${statusTxt(r.cand_status)}</td>
-            <td class="num mono-xs muted">${esc(cm || "—")}</td>
-          </tr>`;
-      })
+
+    // Update "+ 添加对比" select with remaining models in track
+    const chosen = new Set(state.cmpIds);
+    const avail = state.cmpNodes.filter((n) => !chosen.has(n.id));
+    const addSel = $("#cmp-add-select");
+    addSel.innerHTML =
+      `<option value="">+ 添加对比</option>` +
+      avail.map((n) => `<option value="${esc(n.id)}">${esc(n.name)} · ${Number(n.total_score).toFixed(2)}</option>`).join("");
+    addSel.classList.toggle("hidden", !avail.length || state.cmpIds.length >= 5);
+
+    // Optional lineage & video panels
+    if (state.diffLineage) renderLineage(state.diffLineage, cols[0].id, cols[cols.length - 1].id);
+    const pairA = cols[0], pairB = cols[cols.length - 1];
+    const hasVid = cols.length >= 2 && Boolean(pairA.video_url || pairB.video_url);
+    $("#btn-toggle-cmp-video").classList.toggle("hidden", !hasVid);
+    if (hasVid) {
+      $("#diff-vid-pair-label").textContent = `${pairA.name}  vs  ${pairB.name}`;
+      $("#diff-vid-a-title").textContent = pairA.name;
+      $("#diff-vid-b-title").textContent = pairB.name;
+      const va = $("#diff-vid-a"), vb = $("#diff-vid-b");
+      const srcA = pairA.video_url || pairB.video_url;
+      const srcB = pairB.video_url || pairA.video_url;
+      if (va.getAttribute("src") !== srcA) va.src = srcA;
+      if (vb.getAttribute("src") !== srcB) vb.src = srcB;
+    } else {
+      state.cmpShowVideo = false;
+      $("#diff-video-panel").classList.add("hidden");
+    }
+
+    // Render core matrix immediately from in-memory nodes, then hydrate stats & scenarios
+    renderCompareTable(cols);
+    await ensureModelExtras(state.diffTrack, state.cmpIds);
+    renderCompareTable(cols);
+    renderScenarioMatrix(cols);
+  }
+
+  function renderCompareTable(cols) {
+    const track = state.trackMap[state.diffTrack] || state.cmpDetails[cols[0].id]?.track || { dim_labels: [], gate_labels: [] };
+    const bestScore = Math.max(...cols.map((m) => Number(m.total_score)));
+    const allOpts = state.cmpNodes
+      .map((n) => `<option value="${esc(n.id)}">${esc(n.name)} (${Number(n.total_score).toFixed(1)})</option>`)
       .join("");
+
+    // Header row
+    $("#cmp-thead").innerHTML = `
+      <tr>
+        <th><span class="muted-xs">对比项 · ${cols.length} 模型</span></th>
+        ${cols
+          .map((m, ci) => {
+            const isBase = ci === 0;
+            const isBest = cols.length > 1 && Number(m.total_score) === bestScore;
+            return `
+              <th class="cmp-col-head ${isBest ? "is-best" : isBase ? "is-base" : ""}">
+                <div class="cmp-col-top">
+                  <select class="cmp-col-select" data-ci="${ci}" aria-label="选择模型">${allOpts}</select>
+                </div>
+                <div class="cmp-col-meta">
+                  <span>${esc(m.author)} · ${shortDate(m.created_at)}</span>
+                  <span class="cmp-col-acts">
+                    ${isBase ? `<span class="cmp-tag-base">基准</span>` : `<button class="cmp-col-btn btn-set-base" data-ci="${ci}" type="button">设基准</button>`}
+                    ${isBest ? `<span class="cmp-tag-best">最优</span>` : ""}
+                    ${cols.length > 2 ? `<button class="cmp-col-btn btn-rm-col" data-ci="${ci}" type="button" title="移除">×</button>` : ""}
+                  </span>
+                </div>
+              </th>`;
+          })
+          .join("")}
+      </tr>`;
+
+    $("#cmp-thead").querySelectorAll(".cmp-col-select").forEach((sel) => {
+      const ci = Number(sel.dataset.ci);
+      sel.value = cols[ci].id;
+      sel.addEventListener("change", () => {
+        state.cmpIds[ci] = sel.value;
+        // Deduplicate while keeping order
+        state.cmpIds = [...new Set(state.cmpIds)];
+        refreshCompareMatrix();
+      });
+    });
+    $("#cmp-thead").querySelectorAll(".btn-set-base").forEach((b) =>
+      b.addEventListener("click", () => {
+        const ci = Number(b.dataset.ci);
+        const [picked] = state.cmpIds.splice(ci, 1);
+        state.cmpIds.unshift(picked);
+        refreshCompareMatrix();
+      })
+    );
+    $("#cmp-thead").querySelectorAll(".btn-rm-col").forEach((b) =>
+      b.addEventListener("click", () => {
+        const ci = Number(b.dataset.ci);
+        state.cmpIds.splice(ci, 1);
+        refreshCompareMatrix();
+      })
+    );
+
+    const base = cols[0];
+    const colSpan = cols.length + 1;
+
+    const numRow = (label, subLabel, getter, opts = {}) => {
+      const { digits = 2, invert = false, unit = "", hero = false, barMax = 0 } = opts;
+      const vals = cols.map((m) => Number(getter(m)));
+      const allSame = vals.every((v) => Math.abs(v - vals[0]) < 1e-4);
+      if (state.cmpOnlyDiff && allSame) return "";
+      const best = invert ? Math.min(...vals) : Math.max(...vals);
+      const baseVal = vals[0];
+      return `
+        <tr>
+          <td class="cmp-k">${esc(label)}${subLabel ? `<small>${esc(subLabel)}</small>` : ""}</td>
+          ${cols
+            .map((m, ci) => {
+              const v = vals[ci];
+              const isBest = !allSame && Math.abs(v - best) < 1e-4;
+              const d = ci === 0 ? "" : deltaTxt(v - baseVal, invert, unit ? ` ${unit}` : "");
+              const bar = barMax > 0 ? `<div class="cmp-dim-bar"><i style="width:${Math.min(100, (v / barMax) * 100).toFixed(0)}%"></i></div>` : "";
+              return `<td class="cmp-v ${hero ? "hero-v" : ""} ${isBest ? "best-cell" : ""}">${v.toFixed(digits)}${unit ? ` <span class="muted-xs">${unit}</span>` : ""}${d}${bar}</td>`;
+            })
+            .join("")}
+        </tr>`;
+    };
+
+    const secHeader = (id, title) => {
+      const collapsed = state.cmpCollapsedSecs.has(id);
+      return `<tr class="cmp-sec-row" data-sec="${id}"><td colspan="${colSpan}"><span class="cmp-sec-lbl">${collapsed ? "▸" : "▾"} ${title}</span></td></tr>`;
+    };
+
+    let html = "";
+
+    // 1. Core Overview
+    html += secHeader("overview", "核心总览");
+    if (!state.cmpCollapsedSecs.has("overview")) {
+      html += numRow("综合总分", "", (m) => m.total_score, { digits: 2, hero: true });
+      html += numRow("隐藏盲测", "", (m) => m.hidden_score, { digits: 2 });
+      html += numRow("安全姿态", "", (m) => m.safety_score, { digits: 1 });
+      html += numRow("观感 Elo", "", (m) => m.elo_rating, { digits: 0 });
+
+      const tiers = cols.map((m) => m.tier);
+      if (!state.cmpOnlyDiff || new Set(tiers).size > 1) {
+        html += `<tr><td class="cmp-k">认证等级</td>${cols.map((m) => `<td>${tierCell(m.tier)}</td>`).join("")}</tr>`;
+      }
+
+      const passRates = cols.map((m) => {
+        const st = state.cmpDetails[m.id]?.scenario_stats;
+        return st && st.total ? { pass: st.pass, total: st.total, pct: (st.pass / st.total) * 100 } : null;
+      });
+      if (passRates.some(Boolean)) {
+        const bestPct = Math.max(...passRates.map((p) => (p ? p.pct : -1)));
+        const allSamePct = passRates.every((p) => p && passRates[0] && Math.abs(p.pct - passRates[0].pct) < 0.01);
+        if (!state.cmpOnlyDiff || !allSamePct) {
+          html += `<tr><td class="cmp-k">场景通过</td>${passRates
+            .map((p, ci) => {
+              if (!p) return `<td class="cmp-v muted">—</td>`;
+              const isBest = !allSamePct && Math.abs(p.pct - bestPct) < 0.01;
+              const d = ci > 0 && passRates[0] ? deltaTxt(p.pass - passRates[0].pass) : "";
+              return `<td class="cmp-v ${isBest ? "best-cell" : ""}">${p.pass}/${p.total} <span class="muted-xs">${p.pct.toFixed(0)}%</span>${d}</td>`;
+            })
+            .join("")}</tr>`;
+        }
+      }
+    }
+
+    // 2. 6-Dim Breakdown
+    const activeDims = (track.dim_labels || []).filter((d) => d.max > 0);
+    if (activeDims.length) {
+      html += secHeader("dims", "六维分项");
+      if (!state.cmpCollapsedSecs.has("dims")) {
+        activeDims.forEach((d) => {
+          html += numRow(d.name, `/${d.max}`, (m) => (m.dims || {})[d.key] || 0, { digits: 1, barMax: d.max });
+        });
+      }
+    }
+
+    // 3. Safety Gates
+    const gateKeys = Object.keys(base.gates || {});
+    if (gateKeys.length) {
+      html += secHeader("gates", "安全门禁");
+      if (!state.cmpCollapsedSecs.has("gates")) {
+        const glabels = track.gate_labels || [];
+        gateKeys.forEach((gk, idx) => {
+          const vals = cols.map((m) => (m.gates || {})[gk]);
+          const sigs = vals.map((g) => (g ? `${g.pass}:${g.value}` : "—"));
+          if (state.cmpOnlyDiff && new Set(sigs).size === 1) return;
+          html += `
+            <tr>
+              <td class="cmp-k">${esc(glabels[idx] || gk)}</td>
+              ${vals
+                .map((g) =>
+                  g
+                    ? `<td><span class="cmp-gate-v"><i class="dot ${g.pass ? "L3" : "FAIL"}"></i>${esc(g.value)}</span></td>`
+                    : `<td class="cmp-v muted">—</td>`
+                )
+                .join("")}
+            </tr>`;
+        });
+      }
+    }
+
+    // 4. Hardware & Real-World
+    html += secHeader("hw", "硬件与真机");
+    if (!state.cmpCollapsedSecs.has("hw")) {
+      html += numRow("峰值力矩", "越低越优", (m) => m.peak_torque_nm, { digits: 1, invert: true, unit: "Nm" });
+      html += numRow("母线回馈", "越低越优", (m) => m.peak_regen_w, { digits: 0, invert: true, unit: "W" });
+      html += numRow("推理耗时", "越低越优", (m) => m.infer_ms, { digits: 2, invert: true, unit: "ms" });
+
+      const rts = cols.map((m) => state.cmpDetails[m.id]?.real_tests || []);
+      const rtStrs = rts.map((list) => (list.length ? `${list[0].outcome} (${list.length})` : "—"));
+      if (!state.cmpOnlyDiff || new Set(rtStrs).size > 1) {
+        html += `<tr><td class="cmp-k">真机战绩</td>${rts
+          .map((list) => {
+            if (!list.length) return `<td class="cmp-v muted">—</td>`;
+            const o = list[0].outcome;
+            const cls = o === "通过" ? "ok" : o === "有瑕疵" ? "warn" : "fail";
+            return `<td><span class="st-txt ${cls}">${esc(o)}</span> <span class="mono-xs muted">${list.length} 次</span></td>`;
+          })
+          .join("")}</tr>`;
+      }
+
+      if (!state.cmpOnlyDiff) {
+        html += `<tr><td class="cmp-k">改动说明</td>${cols.map((m) => `<td class="cmp-v note-v">${esc(m.notes || "—")}</td>`).join("")}</tr>`;
+      }
+    }
+
+    $("#cmp-tbody").innerHTML = html || `<tr><td colspan="${colSpan}" class="empty-cell">所有对比项完全一致</td></tr>`;
+    $("#cmp-tbody").querySelectorAll(".cmp-sec-row").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        const s = tr.dataset.sec;
+        if (state.cmpCollapsedSecs.has(s)) state.cmpCollapsedSecs.delete(s);
+        else state.cmpCollapsedSecs.add(s);
+        renderCompareTable(cols);
+      });
+    });
+  }
+
+  function renderScenarioMatrix(cols) {
+    const rankSt = (s) => (s === "PASS" ? 2 : s === "WARN" ? 1 : 0);
+    const scenMaps = cols.map((m) => state.cmpScenarios[m.id] || {});
+
+    // Union of scenario IDs across compared models
+    const allIds = new Set();
+    const metaById = {};
+    scenMaps.forEach((mp) => {
+      Object.entries(mp).forEach(([sid, item]) => {
+        allIds.add(sid);
+        if (!metaById[sid]) metaById[sid] = item;
+      });
+    });
+
+    const rows = [...allIds].sort().map((sid) => {
+      const cells = scenMaps.map((mp) => mp[sid] || null);
+      const baseR = cells[0] ? rankSt(cells[0].status) : -1;
+      const statuses = cells.map((c) => (c ? c.status : ""));
+      const hasDiff = new Set(statuses).size > 1;
+      const improved = cells.slice(1).some((c) => c && baseR >= 0 && rankSt(c.status) > baseR);
+      const regressed = cells.slice(1).some((c) => c && baseR >= 0 && rankSt(c.status) < baseR);
+      return { sid, meta: metaById[sid], cells, baseR, hasDiff, improved, regressed };
+    });
+
+    const diffCnt = rows.filter((r) => r.hasDiff).length;
+    const impCnt = rows.filter((r) => r.improved).length;
+    const regCnt = rows.filter((r) => r.regressed).length;
+    $("#cmp-scen-count").textContent = `${rows.length}`;
+    $("#cnt-sdiff").textContent = diffCnt;
+    $("#cnt-simproved").textContent = impCnt;
+    $("#cnt-sregressed").textContent = regCnt;
+    $("#cnt-sall").textContent = rows.length;
+
+    const q = state.cmpScenSearch.trim().toLowerCase();
+    const filtered = rows.filter((r) => {
+      if (state.cmpScenFilter === "diff" && !r.hasDiff) return false;
+      if (state.cmpScenFilter === "improved" && !r.improved) return false;
+      if (state.cmpScenFilter === "regressed" && !r.regressed) return false;
+      if (q) {
+        const hay = `${r.sid} ${r.meta.title} ${r.meta.suite_name}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    $("#cmp-scen-thead").innerHTML = `
+      <tr>
+        <th>场景</th>
+        ${cols.map((m, ci) => `<th>${esc(m.name)}${ci === 0 ? ` <span class="cmp-tag-base">基准</span>` : ""}</th>`).join("")}
+      </tr>`;
+
+    const tb = $("#cmp-scen-tbody");
+    if (!filtered.length) {
+      tb.innerHTML = `<tr><td colspan="${cols.length + 1}" class="empty-cell">该筛选下无场景</td></tr>`;
+      return;
+    }
+
+    const shown = filtered.slice(0, state.cmpScenLimit);
+    tb.innerHTML =
+      shown
+        .map(
+          (r) => `
+            <tr>
+              <td class="cmp-k">${esc(r.meta.title)}<small>${esc(r.meta.suite_name)} · ${esc(r.sid)}</small></td>
+              ${r.cells
+                .map((c, ci) => {
+                  if (!c) return `<td class="cmp-v muted">—</td>`;
+                  const rnk = rankSt(c.status);
+                  const chg = ci > 0 && r.baseR >= 0 ? (rnk > r.baseR ? "chg-up" : rnk < r.baseR ? "chg-down" : "") : "";
+                  const scoreStr = Number.isFinite(Number(c.score)) ? Number(c.score).toFixed(0) : "";
+                  return `<td><span class="sc-cell ${chg}">${statusTxt(c.status)} <span class="muted-xs">${scoreStr}</span></span></td>`;
+                })
+                .join("")}
+            </tr>`
+        )
+        .join("") +
+      (filtered.length > shown.length
+        ? `<tr><td colspan="${cols.length + 1}" style="text-align:center;padding:12px 0"><button class="btn-txt" id="btn-scen-more" type="button">展开全部 ${filtered.length} 项场景</button></td></tr>`
+        : "");
+
+    $("#btn-scen-more")?.addEventListener("click", () => {
+      state.cmpScenLimit = filtered.length;
+      renderScenarioMatrix(cols);
+    });
   }
 
   function renderLineage(lin, baseId, candId) {
@@ -1074,21 +1365,24 @@
       })
       .join("");
 
+    const selectedSet = new Set(state.cmpIds);
     const nodesSvg = nodes
       .map((n) => {
         const p = pos[n.id];
         const x = 8 + p.col * colW, y = 10 + p.row * rowH;
-        const isA = n.id === baseId, isB = n.id === candId;
-        const stroke = isB ? "var(--accent)" : isA ? "var(--text)" : "var(--line)";
-        const sw = isA || isB ? 1.5 : 1;
-        const badge = isB ? "B" : isA ? "A" : "";
+        const idx = state.cmpIds.indexOf(n.id);
+        const isBase = idx === 0;
+        const isIn = selectedSet.has(n.id);
+        const stroke = isBase ? "var(--text)" : isIn ? "var(--accent)" : "var(--line)";
+        const sw = isIn ? 1.5 : 1;
+        const badge = isIn ? (isBase ? "基准" : `#${idx + 1}`) : "";
         return `
           <g class="lin-node" data-id="${esc(n.id)}" style="cursor:pointer">
             <rect x="${x}" y="${y}" width="${cardW}" height="${cardH}" rx="6" fill="var(--surface)" stroke="${stroke}" stroke-width="${sw}"/>
             <text x="${x + 10}" y="${y + 22}" fill="var(--text)" font-size="11.5" font-weight="500">${esc(n.name.slice(0, 22))}</text>
             <text x="${x + 10}" y="${y + 42}" fill="${tierColor(n.tier)}" font-size="12.5" font-weight="600" font-family="var(--font-mono)">${Number(n.total_score).toFixed(2)}</text>
             <text x="${x + 64}" y="${y + 42}" fill="var(--text-dim)" font-size="10.5">${tierLabel(n.tier)} · ${esc(n.author)}</text>
-            ${badge ? `<text x="${x + cardW - 12}" y="${y + 20}" text-anchor="end" fill="${isB ? "var(--accent)" : "var(--text)"}" font-size="11" font-weight="700" font-family="var(--font-mono)">${badge}</text>` : ""}
+            ${badge ? `<text x="${x + cardW - 10}" y="${y + 20}" text-anchor="end" fill="${isBase ? "var(--text)" : "var(--accent)"}" font-size="10.5" font-weight="600" font-family="var(--font-mono)">${badge}</text>` : ""}
           </g>`;
       })
       .join("");
@@ -1096,17 +1390,20 @@
     box.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${edgesSvg}${nodesSvg}</svg>`;
     box.querySelectorAll(".lin-edge").forEach((el) =>
       el.addEventListener("click", () => {
-        $("#diff-base-select").value = el.dataset.from;
-        $("#diff-cand-select").value = el.dataset.to;
-        runDiff(el.dataset.from, el.dataset.to);
+        state.cmpIds = [el.dataset.from, el.dataset.to];
+        refreshCompareMatrix();
       })
     );
     box.querySelectorAll(".lin-node").forEach((el) =>
       el.addEventListener("click", () => {
-        const prevB = $("#diff-cand-select").value;
-        $("#diff-base-select").value = prevB;
-        $("#diff-cand-select").value = el.dataset.id;
-        runDiff(prevB, el.dataset.id);
+        const id = el.dataset.id;
+        if (state.cmpIds.includes(id)) {
+          if (state.cmpIds.length > 2) state.cmpIds = state.cmpIds.filter((x) => x !== id);
+        } else {
+          if (state.cmpIds.length >= 5) state.cmpIds.pop();
+          state.cmpIds.push(id);
+        }
+        refreshCompareMatrix();
       })
     );
   }
@@ -1400,9 +1697,9 @@
     });
     $("#btn-dock-go").addEventListener("click", () => {
       if (state.selectedCompare.length < 2) return;
-      const [a, b] = state.selectedCompare;
-      const mB = state.leaderboard.find((x) => x.id === b);
-      jumpToDiff(mB ? mB.track_id : "locomotion", a, b);
+      const [a, b, ...rest] = state.selectedCompare;
+      const mB = state.leaderboard.find((x) => x.id === b) || state.leaderboard.find((x) => x.id === a);
+      jumpToDiff(mB ? mB.track_id : "locomotion", a, b, rest);
     });
 
     $("#drawer-backdrop").addEventListener("click", closeDrawer);
@@ -1428,24 +1725,66 @@
       else if (k === "n") loadArenaPair();
     });
 
-    // Diff
-    $("#diff-track-select").addEventListener("change", () => loadDiffView());
-    $("#diff-base-select").addEventListener("change", () => runDiff($("#diff-base-select").value, $("#diff-cand-select").value));
-    $("#diff-cand-select").addEventListener("change", () => runDiff($("#diff-base-select").value, $("#diff-cand-select").value));
-    $("#btn-diff-swap").addEventListener("click", () => {
-      const a = $("#diff-base-select").value, b = $("#diff-cand-select").value;
-      $("#diff-base-select").value = b; $("#diff-cand-select").value = a;
-      runDiff(b, a);
+    // Compare Matrix
+    $("#diff-track-select").addEventListener("change", () => {
+      state.cmpIds = [];
+      loadDiffView();
     });
-    $$("#diff-bottom-tabs .t-tab").forEach((b) => b.addEventListener("click", () => setDiffBottomTab(b.dataset.btab)));
-    $$("#diff-reg-tabs .t-tab").forEach((b) =>
+    $("#btn-cmp-lineage-preset").addEventListener("click", () => {
+      state.cmpIds = pickLineagePreset(state.cmpNodes);
+      refreshCompareMatrix();
+    });
+    $("#btn-cmp-top3-preset").addEventListener("click", () => {
+      state.cmpIds = pickTop3Preset(state.cmpNodes);
+      refreshCompareMatrix();
+    });
+    $("#cmp-add-select").addEventListener("change", () => {
+      const id = $("#cmp-add-select").value;
+      if (id && !state.cmpIds.includes(id) && state.cmpIds.length < 5) {
+        state.cmpIds.push(id);
+        refreshCompareMatrix();
+      }
+      $("#cmp-add-select").value = "";
+    });
+    $("#cmp-only-diff").addEventListener("change", () => {
+      state.cmpOnlyDiff = $("#cmp-only-diff").checked;
+      const byId = Object.fromEntries(state.cmpNodes.map((n) => [n.id, n]));
+      renderCompareTable(state.cmpIds.map((id) => byId[id]).filter(Boolean));
+    });
+    $("#btn-toggle-lineage").addEventListener("click", () => {
+      state.cmpShowLineage = !state.cmpShowLineage;
+      $("#lineage-panel").classList.toggle("hidden", !state.cmpShowLineage);
+      $("#btn-toggle-lineage").classList.toggle("muted", !state.cmpShowLineage);
+    });
+    $("#btn-toggle-cmp-video").addEventListener("click", () => {
+      state.cmpShowVideo = !state.cmpShowVideo;
+      $("#diff-video-panel").classList.toggle("hidden", !state.cmpShowVideo);
+      $("#btn-toggle-cmp-video").classList.toggle("muted", !state.cmpShowVideo);
+    });
+    $("#btn-toggle-scen-sec").addEventListener("click", () => {
+      state.cmpScenOpen = !state.cmpScenOpen;
+      $("#cmp-scen-wrap").classList.toggle("hidden", !state.cmpScenOpen);
+      $("#btn-toggle-scen-sec").firstChild.textContent = state.cmpScenOpen ? "▾ 逐场景对比 " : "▸ 逐场景对比 ";
+    });
+    $$("#cmp-scen-tabs .t-tab").forEach((b) =>
       b.addEventListener("click", () => {
-        $$("#diff-reg-tabs .t-tab").forEach((x) => x.classList.remove("active"));
+        $$("#cmp-scen-tabs .t-tab").forEach((x) => x.classList.remove("active"));
         b.classList.add("active");
-        state.diffRegTab = b.dataset.reg;
-        renderDiffRegTable();
+        state.cmpScenFilter = b.dataset.sf;
+        state.cmpScenLimit = 40;
+        const byId = Object.fromEntries(state.cmpNodes.map((n) => [n.id, n]));
+        renderScenarioMatrix(state.cmpIds.map((id) => byId[id]).filter(Boolean));
       })
     );
+    let cStmr = null;
+    $("#cmp-scen-search").addEventListener("input", () => {
+      clearTimeout(cStmr);
+      cStmr = setTimeout(() => {
+        state.cmpScenSearch = $("#cmp-scen-search").value;
+        const byId = Object.fromEntries(state.cmpNodes.map((n) => [n.id, n]));
+        renderScenarioMatrix(state.cmpIds.map((id) => byId[id]).filter(Boolean));
+      }, 140);
+    });
 
     const va = $("#diff-vid-a"), vb = $("#diff-vid-b"), scrub = $("#sync-scrubber");
     $("#btn-sync-play").addEventListener("click", () => {
