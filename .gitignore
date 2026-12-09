@@ -1,0 +1,21 @@
+# Rust build artifacts
+/target/
+
+# Runtime mutable data & uploads (keep data/seed_store.json tracked!)
+/data/bench_store.json
+/data/bench_store.json.tmp
+/data/motion_bench.db
+/data/uploads/
+
+# Legacy pre-Rust prototype directories (local only)
+/backend/
+/cli/
+
+# Secrets & local env
+.env
+*.env.local
+
+# Logs & OS junk
+*.log
+.DS_Store
+Thumbs.db

@@ -1,0 +1,25 @@
+FROM rust:1.86-slim AS builder
+
+WORKDIR /build
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+
+RUN cargo build --release --bins
+
+FROM debian:bookworm-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+
+COPY --from=builder /build/target/release/motion-bench /usr/local/bin/motion-bench
+COPY --from=builder /build/target/release/doso-bench /usr/local/bin/doso-bench
+COPY frontend ./frontend
+COPY data/seed_store.json ./data/seed_store.json
+
+ENV MOTION_BENCH_HOST=0.0.0.0 \
+    MOTION_BENCH_PORT=8788 \
+    MOTION_BENCH_ROOT=/app \
+    MOTION_BENCH_DATA_DIR=/app/data
+
+EXPOSE 8788
+CMD ["motion-bench"]

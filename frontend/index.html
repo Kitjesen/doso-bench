@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DOSO Bench</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="nav-left">
+        <button class="brand" id="brand-home" type="button">DOSO</button>
+        <nav class="nav-links" aria-label="主导航">
+          <button class="nav-link active" data-view="leaderboard" type="button">榜单</button>
+          <button class="nav-link" data-view="diff" type="button">对比</button>
+          <button class="nav-link" data-view="arena" type="button">盲测</button>
+          <button class="nav-link" data-view="suites" type="button">题库</button>
+        </nav>
+      </div>
+      <div class="nav-right">
+        <button class="icon-btn" id="btn-theme" type="button" aria-label="切换主题">
+          <svg id="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+            <circle cx="12" cy="12" r="4.5"/>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
+          </svg>
+          <svg id="icon-moon" class="hidden" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+          </svg>
+        </button>
+        <button class="btn-pri" id="btn-open-submit" type="button">
+          <span>上传</span>
+          <i class="job-dot hidden" id="nav-job-dot"></i>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="toast-stack" id="toast-stack" role="status" aria-live="polite"></div>
+
+  <main class="container">
+    <!-- ==================== 1. LEADERBOARD ==================== -->
+    <section id="view-leaderboard" class="view active">
+      <div class="head-bar">
+        <div class="head-title">
+          <h1 id="hero-heading">运动评测</h1>
+          <span class="meta-inline mono" id="hero-sub">8 赛道 · 33 模型 · 1228 场景</span>
+        </div>
+        <div class="text-tabs" id="board-subview-tabs">
+          <button class="t-tab active" data-sub="table" type="button">排行</button>
+          <button class="t-tab" data-sub="pareto" type="button">帕累托</button>
+          <button class="t-tab" data-sub="team" type="button">贡献</button>
+        </div>
+      </div>
+
+      <div class="track-strip" id="track-bar"></div>
+
+      <div class="filter-strip" id="lb-filters">
+        <div class="row-gap">
+          <input type="search" id="lb-search" class="bare-input" placeholder="搜索" />
+          <div class="mode-switch" id="lb-mode-tabs">
+            <button class="m-btn active" data-mode="grouped" type="button">按策略</button>
+            <button class="m-btn" data-mode="flat" type="button">平铺</button>
+          </div>
+          <button class="btn-txt muted" id="btn-toggle-all" type="button">展开全部</button>
+        </div>
+        <div class="row-gap">
+          <select id="lb-tier" class="bare-select" aria-label="认证">
+            <option value="all">全部认证</option>
+            <option value="L3">L3 交付</option>
+            <option value="L2">L2 护绳</option>
+            <option value="L1">L1 研发</option>
+            <option value="FAIL">未过</option>
+          </select>
+          <select id="lb-sort" class="bare-select" aria-label="排序">
+            <option value="total_score">综合分</option>
+            <option value="elo_rating">Elo</option>
+            <option value="hidden_score">隐藏分</option>
+            <option value="safety_score">安全分</option>
+            <option value="created_at">最新</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Sub A: Collapsible Policy Tree / Flat Table -->
+      <div id="sub-table" class="table-wrap">
+        <table class="flat-table">
+          <thead>
+            <tr>
+              <th class="w-chk"></th>
+              <th class="w-rk">#</th>
+              <th>策略</th>
+              <th class="w-spark" id="th-profile">演化</th>
+              <th class="num">综合分</th>
+              <th class="num">Elo</th>
+              <th class="num">认证</th>
+            </tr>
+          </thead>
+          <tbody id="lb-tbody"></tbody>
+        </table>
+      </div>
+
+      <!-- Sub B: Minimal Pareto -->
+      <div id="sub-pareto" class="hidden">
+        <div class="sub-bar">
+          <span class="muted-xs">运动能力 × 安全姿态</span>
+          <div class="legend-inline">
+            <span><i class="dot c-accent"></i>前沿</span>
+            <span><i class="dot c-green"></i>L3</span>
+            <span><i class="dot c-blue"></i>L2</span>
+            <span><i class="dot c-amber"></i>L1</span>
+          </div>
+        </div>
+        <div class="pareto-stage" id="pareto-stage"></div>
+      </div>
+
+      <!-- Sub C: Minimal Team & Records -->
+      <div id="sub-team" class="split-2 hidden">
+        <div class="table-wrap">
+          <table class="flat-table">
+            <thead>
+              <tr>
+                <th class="w-rk">#</th>
+                <th>成员</th>
+                <th class="num">冠军</th>
+                <th class="num">L3</th>
+                <th class="num">提交</th>
+                <th class="num">积分</th>
+              </tr>
+            </thead>
+            <tbody id="team-tbody"></tbody>
+          </table>
+        </div>
+        <div class="side-stack">
+          <div class="section-cap">最新纪录</div>
+          <div class="feed-list" id="records-list"></div>
+          <div class="webhook-bar">
+            <input type="url" id="webhook-url" class="bare-input flex-1" placeholder="群通知地址" />
+            <button class="btn-txt" id="btn-save-webhook" type="button">保存</button>
+            <button class="btn-txt muted" id="btn-test-webhook" type="button">测试</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 2. VERSION DIFF ==================== -->
+    <section id="view-diff" class="view">
+      <div class="diff-toolbar">
+        <select id="diff-track-select" class="bare-select" aria-label="赛道"></select>
+        <div class="diff-pickers">
+          <select id="diff-base-select" class="bare-select flex-1" aria-label="基准 A"></select>
+          <button class="icon-btn" id="btn-diff-swap" type="button" title="对调">⇄</button>
+          <select id="diff-cand-select" class="bare-select flex-1" aria-label="挑战 B"></select>
+        </div>
+      </div>
+
+      <div class="diff-summary" id="diff-hero-row"></div>
+
+      <div class="diff-body">
+        <div class="radar-box" id="diff-radar-box"></div>
+        <div class="dim-list" id="diff-dims-list"></div>
+      </div>
+
+      <div class="tab-bar-line">
+        <div class="text-tabs" id="diff-bottom-tabs">
+          <button class="t-tab active" data-btab="lineage" type="button">演化路径</button>
+          <button class="t-tab" data-btab="regression" type="button">场景回归</button>
+          <button class="t-tab" data-btab="video" id="btn-diff-tab-video" type="button">实录对比</button>
+        </div>
+        <div class="row-gap hidden" id="diff-video-ctrl">
+          <button class="btn-txt" id="btn-sync-play" type="button">播放</button>
+          <button class="btn-txt muted" id="btn-sync-reset" type="button">归零</button>
+          <select id="sync-speed" class="bare-select" aria-label="倍速">
+            <option value="0.5">0.5×</option>
+            <option value="1" selected>1.0×</option>
+            <option value="1.5">1.5×</option>
+            <option value="2">2.0×</option>
+          </select>
+        </div>
+        <div class="text-tabs hidden" id="diff-reg-tabs">
+          <button class="t-tab active" data-reg="fixed" type="button">新修好 <span class="mono" id="cnt-fixed">0</span></button>
+          <button class="t-tab" data-reg="regressed" type="button">退化 <span class="mono" id="cnt-regressed">0</span></button>
+          <button class="t-tab" data-reg="still_fail" type="button">未过 <span class="mono" id="cnt-still">0</span></button>
+        </div>
+      </div>
+
+      <div id="lineage-canvas" class="lineage-scroll"></div>
+
+      <div id="diff-reg-wrap" class="table-wrap hidden">
+        <table class="flat-table">
+          <thead>
+            <tr>
+              <th>场景</th>
+              <th>套件</th>
+              <th>基准</th>
+              <th>挑战</th>
+              <th class="num">指标</th>
+            </tr>
+          </thead>
+          <tbody id="diff-reg-tbody"></tbody>
+        </table>
+      </div>
+
+      <div id="diff-video-panel" class="hidden">
+        <div class="dual-vids">
+          <div class="vid-box">
+            <span class="vid-lbl" id="diff-vid-a-title">A</span>
+            <video id="diff-vid-a" playsinline muted loop preload="metadata"></video>
+          </div>
+          <div class="vid-box">
+            <span class="vid-lbl accent" id="diff-vid-b-title">B</span>
+            <video id="diff-vid-b" playsinline muted loop preload="metadata"></video>
+          </div>
+        </div>
+        <div class="scrub-row">
+          <span class="mono-xs muted" id="sync-time-cur">00:00</span>
+          <input type="range" id="sync-scrubber" min="0" max="1000" value="0" aria-label="进度" />
+          <span class="mono-xs muted" id="sync-time-dur">00:00</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 3. BLIND ARENA ==================== -->
+    <section id="view-arena" class="view">
+      <div class="head-bar">
+        <span class="meta-inline" id="arena-match-meta">—</span>
+        <div class="row-gap">
+          <select id="arena-track-select" class="bare-select" aria-label="赛道">
+            <option value="all">随机赛道</option>
+          </select>
+          <input type="text" id="arena-voter" class="bare-input w-sm" value="研发成员" aria-label="署名" />
+          <button class="btn-txt" id="btn-arena-next" type="button">换一组</button>
+        </div>
+      </div>
+
+      <div class="dual-vids">
+        <div class="vid-box arena-pane" id="arena-box-left">
+          <span class="vid-lbl">A</span>
+          <span class="vid-reveal hidden" id="arena-reveal-left"></span>
+          <video id="arena-vid-left" controls playsinline muted loop autoplay preload="auto"></video>
+        </div>
+        <div class="vid-box arena-pane" id="arena-box-right">
+          <span class="vid-lbl">B</span>
+          <span class="vid-reveal hidden" id="arena-reveal-right"></span>
+          <video id="arena-vid-right" controls playsinline muted loop autoplay preload="auto"></video>
+        </div>
+      </div>
+
+      <div class="vote-bar" id="arena-vote-bar">
+        <button class="vote-btn" data-winner="A" type="button">A 更优 <kbd>A</kbd></button>
+        <button class="vote-btn" data-winner="TIE" type="button">平局 <kbd>S</kbd></button>
+        <button class="vote-btn" data-winner="BOTH_BAD" type="button">都不佳 <kbd>F</kbd></button>
+        <button class="vote-btn" data-winner="B" type="button">B 更优 <kbd>D</kbd></button>
+      </div>
+
+      <div class="reveal-line hidden" id="arena-result-banner"></div>
+
+      <div class="sub-bar mt-8">
+        <span class="section-cap">Elo 榜</span>
+        <span class="mono-xs muted" id="arena-total-votes">0 票</span>
+      </div>
+      <div class="table-wrap">
+        <table class="flat-table">
+          <thead>
+            <tr>
+              <th class="w-rk">#</th>
+              <th>模型</th>
+              <th class="num">Elo</th>
+              <th class="num">物理分</th>
+              <th class="num">差值</th>
+            </tr>
+          </thead>
+          <tbody id="arena-standings-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ==================== 4. SUITES & 3D ==================== -->
+    <section id="view-suites" class="view">
+      <div class="head-bar">
+        <div class="row-gap">
+          <select id="suites-track-select" class="bare-select" aria-label="赛道"></select>
+          <select id="suites-model-select" class="bare-select" aria-label="模型"></select>
+          <span class="meta-inline mono" id="suites-desc">—</span>
+        </div>
+        <div class="text-tabs" id="suites-view-tabs">
+          <button class="t-tab active" data-sv="list" type="button">列表</button>
+          <button class="t-tab" data-sv="gallery" id="btn-sv-gallery" type="button">三维地形</button>
+        </div>
+      </div>
+
+      <div id="suites-list-wrap">
+        <div class="filter-strip" id="suites-list-filters">
+          <input type="search" id="suites-search" class="bare-input" placeholder="搜索场景" />
+          <div class="text-tabs" id="suites-status-tabs">
+            <button class="t-tab active" data-st="all" type="button">全部</button>
+            <button class="t-tab" data-st="PASS" type="button">通过</button>
+            <button class="t-tab" data-st="WARN" type="button">警告</button>
+            <button class="t-tab" data-st="FAIL" type="button">失败</button>
+          </div>
+        </div>
+        <div class="suite-strip" id="suites-chips"></div>
+        <div class="table-wrap">
+          <table class="flat-table">
+            <thead>
+              <tr>
+                <th>场景</th>
+                <th>套件</th>
+                <th>结果</th>
+                <th class="num">得分</th>
+              </tr>
+            </thead>
+            <tbody id="suites-tbody"></tbody>
+          </table>
+        </div>
+        <div class="pager" id="suites-pager"></div>
+      </div>
+
+      <div id="suites-gallery-wrap" class="hidden">
+        <div class="gallery-grid" id="gallery-grid"></div>
+      </div>
+    </section>
+
+    <!-- ==================== 5. SUBMIT & QUEUE ==================== -->
+    <section id="view-submit" class="view">
+      <div class="split-2">
+        <div>
+          <form id="submit-form" class="form-stack">
+            <div class="dropzone" id="dropzone">
+              <input type="file" id="submit-file" accept=".tar.gz,.tgz,.zip,.onnx" hidden />
+              <span id="dropzone-title">选择或拖入策略包</span>
+              <span class="muted-xs">.tar.gz / .zip / .onnx</span>
+            </div>
+
+            <div class="form-grid">
+              <label class="f-row"><span>赛道</span><select id="submit-track" class="bare-select" required></select></label>
+              <label class="f-row"><span>构型</span><input type="text" id="submit-subtrack" class="bare-input" placeholder="X 姿 / 肘姿" /></label>
+              <label class="f-row"><span>名称</span><input type="text" id="submit-name" class="bare-input" placeholder="肘姿 v0.5.9" required /></label>
+              <label class="f-row"><span>版本</span><input type="text" id="submit-version" class="bare-input" placeholder="v0.5.9" required /></label>
+              <label class="f-row"><span>作者</span><input type="text" id="submit-author" class="bare-input" placeholder="姓名" required /></label>
+              <label class="f-row"><span>父版本</span><select id="submit-parent" class="bare-select"><option value="">无</option></select></label>
+            </div>
+
+            <label class="f-row"><span>说明</span><textarea id="submit-notes" class="bare-textarea" rows="2" placeholder="改动简述"></textarea></label>
+            <button class="btn-pri full-w" id="btn-do-submit" type="submit">提交评测</button>
+          </form>
+
+          <div class="cli-line">
+            <code id="cli-cmd-preview">doso-bench submit ./policy.tar.gz --track locomotion --version v0.1 --author 姓名 --wait</code>
+            <button class="btn-txt" id="btn-copy-cli" type="button">复制</button>
+          </div>
+        </div>
+
+        <div class="side-stack">
+          <div class="sub-bar">
+            <span class="section-cap">评测队列</span>
+            <button class="btn-txt muted" id="btn-refresh-jobs" type="button">刷新</button>
+          </div>
+          <div class="jobs-list" id="jobs-list"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- COMPARE BAR -->
+  <div class="compare-bar hidden" id="compare-dock">
+    <span id="compare-dock-info">已选 0</span>
+    <div class="row-gap">
+      <button class="btn-txt muted" id="btn-dock-clear" type="button">清空</button>
+      <button class="btn-pri btn-sm" id="btn-dock-go" type="button">对比</button>
+    </div>
+  </div>
+
+  <!-- RIGHT DRAWER -->
+  <div class="backdrop hidden" id="drawer-backdrop"></div>
+  <aside class="drawer hidden" id="model-drawer" aria-label="模型详情">
+    <div class="drawer-head">
+      <div>
+        <h2 id="drawer-title">—</h2>
+        <div class="muted-xs" id="drawer-sub">—</div>
+      </div>
+      <button class="icon-btn" id="btn-drawer-close" type="button" aria-label="关闭">✕</button>
+    </div>
+    <div class="drawer-body" id="drawer-body"></div>
+  </aside>
+
+  <!-- 3D LIGHTBOX -->
+  <div class="backdrop hidden" id="scene-modal-backdrop">
+    <div class="lightbox">
+      <div class="lb-head">
+        <div>
+          <strong id="modal-scene-title">—</strong>
+          <span class="muted-xs" id="modal-scene-desc">—</span>
+        </div>
+        <button class="icon-btn" id="btn-modal-close" type="button" aria-label="关闭">✕</button>
+      </div>
+      <img id="modal-scene-img" alt="三维地形" />
+      <div class="lb-foot">
+        <span class="muted-xs" id="modal-scene-group">—</span>
+        <a class="btn-pri btn-sm" id="modal-scene-glb" download>下载模型</a>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

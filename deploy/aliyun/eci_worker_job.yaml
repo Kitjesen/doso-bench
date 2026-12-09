@@ -1,0 +1,34 @@
+# Aliyun ECI (Elastic Container Instance) on-demand evaluation worker template
+# Triggered per queued evaluation job; auto-destroyed on completion (~RMB 0.6-1.2 per 300-scenario run)
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: motion-bench-eval-worker
+  annotations:
+    k8s.aliyun.com/eci-use-specs: "ecs.c7.4xlarge"   # 16 vCPU, 32 GiB RAM
+    k8s.aliyun.com/eci-spot-strategy: "SpotAsPriceGo"
+spec:
+  ttlSecondsAfterFinished: 60
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: evaluator
+          image: registry.cn-hangzhou.aliyuncs.com/doso/motion-bench-worker:v1.0
+          env:
+            - name: MOTION_BENCH_SERVER
+              value: "https://bench.internal.doso.ai"
+            - name: MOTION_BENCH_WORKER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: motion-bench-secrets
+                  key: worker_token
+            - name: OMP_NUM_THREADS
+              value: "1"
+            - name: MUJOCO_GL
+              value: "osmesa"
+          resources:
+            requests:
+              cpu: "16"
+              memory: "24Gi"
